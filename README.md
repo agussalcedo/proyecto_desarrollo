@@ -30,23 +30,32 @@ Los contenedores de los microservicios corren con un usuario sin privilegios (`a
 
 Se distingue entre las **unidades desplegables** (microservicios) y la **capa de lógica de negocio** (servicios) que vive dentro de cada una:
 
-- **Microservicio:** programa independiente, con su propio `Dockerfile`, sus dependencias, sus tests y su contenedor. Se puede construir, reiniciar o apagar sin tocar al otro. Viven en `microservices/`.
+- **Microservicio:** programa independiente, con su propio repositorio, Dockerfile, dependencias, tests y contenedor. Se puede versionar, construir, reiniciar o desplegar sin tocar al otro.
 - **Servicio:** la capa `services/` interna de cada microservicio. Contiene las reglas de negocio y se apoya en repositorios (acceso a datos) o clientes (llamadas a otros microservicios).
 
+### Repositorios (Codebase — 12-Factor App, Factor I)
+
+Cada microservicio es una app independiente con **su propio repositorio y su propio
+historial de versionado**; este repo (`proyecto_desarrollo`) es la infraestructura
+que los orquesta, no contiene código de aplicación:
+
 ```
-microservices/
-├── document_service/
-│   ├── app/                    core · models · schemas · repositories · services · routes
-│   ├── tests/
-│   ├── Dockerfile
-│   └── requirements.txt
-└── orchestrator_service/
-    ├── orchestrator_service/   core · schemas · clients · services · routes
-    ├── tests/
-    ├── Dockerfile
-    └── requirements.txt
-docker-compose.yml
-k6-tests/
+../document-service/        repo propio — core · models · schemas · repositories · services · routes
+../orchestrator-service/     repo propio — core · schemas · clients · services · routes
+../proyecto_desarrollo/      este repo — docker-compose.yml, Traefik, Consul, k6-tests (infraestructura)
+```
+
+Un solo codebase compartido por varias apps desplegables (como era antes, con
+los dos microservicios dentro de `microservices/` en este mismo repo) es
+exactamente lo que 12-Factor considera incorrecto para Factor I: la
+correlación tiene que ser 1 a 1 entre codebase y app. `document-service` y
+`orchestrator-service` se clonan como carpetas **hermanas** de esta:
+
+```
+algun-directorio/
+├── document-service/
+├── orchestrator-service/
+└── proyecto_desarrollo/      (acá, con docker-compose.yml)
 ```
 
 ## Observabilidad y resiliencia
@@ -132,10 +141,24 @@ Todo se ajusta con variables de entorno del `orchestrator_service` en `docker-co
 * (Opcional, solo si querés correr la app sin Docker para desarrollo) uv y Python 3.12+.
 * k6 para correr las pruebas de carga.
 
-### 2. Levantar todo el stack (Traefik + microservicios + MongoDB + Consul)
+### 2. Clonar los 3 repos como carpetas hermanas
 ```bash
+git clone https://github.com/Rivernic/document-service.git
+git clone https://github.com/Rivernic/orchestrator-service.git
 git clone https://github.com/agussalcedo/proyecto_desarrollo.git
+```
+
+### 3. Configurar credenciales de MongoDB
+Mongo no tiene password por defecto; el stack falla explícito si falta el `.env`:
+```bash
 cd proyecto_desarrollo
+cp .env.example .env
+```
+Editar `.env` y reemplazar `MONGO_ROOT_PASSWORD` por algo largo y aleatorio.
+`.env` está en `.gitignore`: nunca se commitea.
+
+### 4. Levantar todo el stack (Traefik + microservicios + MongoDB + Consul)
+```bash
 docker-compose up --build -d
 ```
 
@@ -146,7 +169,7 @@ docker ps
 
 Deberías ver `traefik_gateway`, `document_service`, `orchestrator_service`, `proyecto_desarrollo_db` y `consul`.
 
-### 3. Probar que funciona
+### 5. Probar que funciona
 ```bash
 curl http://localhost/health/ready
 curl http://localhost/orchestrator/status
@@ -159,7 +182,7 @@ Páginas útiles:
 - `http://localhost:8080`: dashboard de Traefik (routers, servicios y middlewares).
 - `http://localhost:8500`: panel de Consul (servicios registrados y estado de sus health checks).
 
-### 4. Correr las pruebas de carga con k6
+### 6. Correr las pruebas de carga con k6
 ```bash
 k6 run k6-tests/health_test.js
 ```
@@ -169,15 +192,13 @@ Esto simula una rampa de carga (10 → 33 → 50 usuarios virtuales concurrentes
 - Al superar el límite configurado en Traefik (10 peticiones/seg promedio por IP): empiezan a aparecer respuestas `429 Too Many Requests`, lo cual confirma que el rate limiting está funcionando.
 - Los *thresholds* configurados en el script marcan la prueba como fallida si el percentil 95 de tiempo de respuesta supera 1 segundo, o si más del 10% de los pedidos falla.
 
-### 5. Desarrollo local sin Docker (opcional)
-Para trabajar en `document_service` sin reconstruir el contenedor en cada cambio:
-```bash
-uv sync
-docker-compose up -d mongo   # solo la base, no todo el stack
-uv run uvicorn app.main:app --app-dir microservices/document_service --reload
-uv run pytest -v             # correr los tests de ambos microservicios (no necesita Mongo corriendo)
-```
-En este modo la API queda en `http://localhost:8000` directo (sin pasar por Traefik), útil solo para desarrollo rápido.
+### 7. Desarrollo local sin Docker (opcional)
+Cada microservicio corre y testea de forma independiente desde su propio repo
+(ver su README): típicamente `pip install -r requirements-dev.txt`, levantar
+`mongo` suelto con `docker-compose up -d mongo` desde acá si hace falta, y
+`uvicorn ... --reload` / `pytest -v` dentro del repo del servicio. En ese modo
+la API queda en `http://localhost:8000` directo (sin pasar por Traefik), útil
+solo para desarrollo rápido.
 
 ## Cómo probar los patrones a mano
 

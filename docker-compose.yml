@@ -33,11 +33,11 @@ services:
   # en MongoDB. Responde en /documents, /health, /docs y /.
   # ---------------------------------------------------------------
   document_service:
-    build: ./microservices/document_service
+    build: ../document-service
     container_name: document_service
     restart: always
     environment:
-      - MONGO_URL=mongodb://admin:password123@mongo:27017
+      - MONGO_URL=mongodb://${MONGO_ROOT_USERNAME:?copia .env.example a .env y completalo}:${MONGO_ROOT_PASSWORD:?copia .env.example a .env y completalo}@mongo:27017
       - MONGO_DB_NAME=proyecto_desarrollo
     labels:
       - "traefik.enable=true"
@@ -76,7 +76,7 @@ services:
   # Responde en /orchestrator (docs en /orchestrator/docs).
   # ---------------------------------------------------------------
   orchestrator_service:
-    build: ./microservices/orchestrator_service
+    build: ../orchestrator-service
     container_name: orchestrator_service
     restart: always
     environment:
@@ -120,8 +120,8 @@ services:
     ports:
       - "27017:27017"
     environment:
-      - MONGO_INITDB_ROOT_USERNAME=admin
-      - MONGO_INITDB_ROOT_PASSWORD=password123
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USERNAME:?copia .env.example a .env y completalo}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:?copia .env.example a .env y completalo}
     volumes:
       - mongo_data:/data/db
     # "ping" no requiere autenticación, por eso no hacen falta credenciales acá.
