@@ -17,7 +17,15 @@ services:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web.address=:80"
-      - "--log.level=DEBUG"
+      # Configurable por entorno (Factor III): DEBUG es útil mientras
+      # desarrollás, pero demasiado ruidoso/pesado para dejarlo así siempre.
+      - "--log.level=${TRAEFIK_LOG_LEVEL:-DEBUG}"
+      # Access log como event stream (Factor XI): un registro JSON por
+      # pedido (host, path, status, duración), aparte del log interno de
+      # Traefik. Sin esto no queda rastro de qué pasó con cada request
+      # (ej. a quién le pegó el rate limit).
+      - "--accesslog=true"
+      - "--accesslog.format=json"
       # Timeouts (limitan cuánto puede tardar un pedido y evitan conexiones colgadas):
       #  - readTimeout:           máximo para recibir el pedido completo (incluye el PDF subido)
       #  - writeTimeout:          máximo para tener lista la respuesta (cuenta el procesamiento)
@@ -27,9 +35,12 @@ services:
       - "--entryPoints.web.transport.respondingTimeouts.writeTimeout=60s"
       - "--serversTransport.forwardingTimeouts.dialTimeout=5s"
       - "--serversTransport.forwardingTimeouts.responseHeaderTimeout=30s"
+    # Atado a localhost: ni el puerto de entrada ni el dashboard (sin auth,
+    # api.insecure=true) deben quedar alcanzables desde la red del aula/wifi
+    # compartido el día de la defensa.
     ports:
-      - "80:80"
-      - "8080:8080"
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:8080:8080"
     volumes:
       # Forma estandar de que Traefik "vea" los contenedores de Docker,
       # sin necesitar habilitar el puerto TCP inseguro del daemon
@@ -69,8 +80,8 @@ services:
       # si uno se cae, sus labels desaparecen de Traefik, y el otro no puede
       # depender de ellas (si no, su ruta también dejaría de funcionar y
       # respondería 404 en vez de informar el estado de la dependencia).
-      - "traefik.http.middlewares.mi_ratelimit.ratelimit.average=10"
-      - "traefik.http.middlewares.mi_ratelimit.ratelimit.burst=20"
+      - "traefik.http.middlewares.mi_ratelimit.ratelimit.average=${RATE_LIMIT_AVERAGE:-10}"
+      - "traefik.http.middlewares.mi_ratelimit.ratelimit.burst=${RATE_LIMIT_BURST:-20}"
       - "traefik.http.routers.document_api.middlewares=mi_ratelimit"
     # Liveness: la imagen python-slim no trae curl, así que se usa Python.
     # Falla (exit 1) si /health/live no responde 2xx.
@@ -114,8 +125,8 @@ services:
       - "traefik.http.services.orchestrator_api.loadbalancer.server.port=8000"
       - "traefik.docker.network=red_app"
       # Mismo límite que document_service, pero definido acá (ver el comentario de arriba).
-      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.average=10"
-      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.burst=20"
+      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.average=${RATE_LIMIT_AVERAGE:-10}"
+      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.burst=${RATE_LIMIT_BURST:-20}"
       - "traefik.http.routers.orchestrator_api.middlewares=orchestrator_ratelimit"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/orchestrator/health/live', timeout=3)"]
@@ -139,8 +150,11 @@ services:
     container_name: proyecto_desarrollo_db
     restart: always
     logging: *logging
+    # Atado a localhost: el puerto de datos no tiene por qué ser alcanzable
+    # desde la red del aula. Para inspeccionar con Compass seguís pudiendo
+    # conectar desde la misma máquina a 127.0.0.1:27017.
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     environment:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USERNAME:?copia .env.example a .env y completalo}
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:?copia .env.example a .env y completalo}
@@ -167,7 +181,7 @@ services:
     logging: *logging
     command: ["agent", "-dev", "-client=0.0.0.0"]
     ports:
-      - "8500:8500"
+      - "127.0.0.1:8500:8500"
     volumes:
       - ./consul/services.json:/consul/config/services.json:ro
     networks:

@@ -205,17 +205,17 @@ solo para desarrollo rápido.
 | # | Factor | Cómo se cumple |
 | --- | --- | --- |
 | I | Codebase | Un repo por app desplegable: [`document-service`](https://github.com/Rivernic/document-service), [`orchestrator-service`](https://github.com/Rivernic/orchestrator-service). Este repo es solo infraestructura. |
-| II | Dependencies | Cada servicio declara sus dependencias en su propio `requirements.txt`/`requirements-dev.txt` (versiones pineadas), sin un lockfile raíz compartido entre apps. |
-| III | Config | Credenciales y URLs por variable de entorno (`.env`, gitignoreado); el compose falla explícito si falta algo, nunca arranca con un default inseguro. |
+| II | Dependencies | Cada servicio declara sus dependencias en su propio `requirements.txt` (directas) + `requirements.lock.txt` (árbol completo resuelto, incluye transitivas) — el Docker build instala desde el lock, no desde el `requirements.txt` suelto, para que una dependencia de una dependencia no cambie de versión entre un build y otro sin que nadie lo note. `requirements-dev.txt` aparte para tests. Sin lockfile raíz compartido entre apps (cada repo el suyo). |
+| III | Config | Credenciales y URLs por variable de entorno (`.env`, gitignoreado); el compose falla explícito si falta algo, nunca arranca con un default inseguro. También el log level de Traefik y los valores del rate limit son `${VAR:-default}`, no quedan pisados a un solo valor para todos los entornos. |
 | IV | Backing services | Mongo se referencia por `MONGO_URL`; cambiarlo (otro host, otra instancia) no toca código. |
-| V | Build, release, run | Dockerfile separa instalar dependencias (build) de `CMD uvicorn` (run); la config se inyecta recién al correr el contenedor, nunca queda horneada en la imagen. |
+| V | Build, release, run | Dockerfile separa instalar dependencias (build, desde el lockfile) de `CMD uvicorn` (run); la config se inyecta recién al correr el contenedor, nunca queda horneada en la imagen. El CI tagea cada imagen con el SHA del commit (`document-service:<sha>`), así cada build queda identificado — la base para poder versionar releases y, eventualmente, volver atrás. |
 | VI | Processes | Sin estado en disco ni en memoria compartida entre requests: el PDF se procesa en memoria (`pdf_processor.py`) y todo lo persistente vive en Mongo. |
 | VII | Port binding | Cada servicio es su propio servidor HTTP (Uvicorn/FastAPI) vía `EXPOSE`, no depende de un servidor externo inyectado en runtime. |
 | VIII | Concurrency | `document_service`/`orchestrator_service` sin `container_name` fijo: escalan con `docker compose up --scale document_service=2`, Traefik enruta por labels, no por nombre de contenedor. |
 | IX | Disposability | `CMD` en formato exec (no shell): Uvicorn recibe señales directo y cierra prolijo; arranque rápido, sin estado que migrar. |
 | X | Dev/prod parity | Mismo backing service (Mongo en Docker) en desarrollo y en el stack completo; versiones pineadas (`mongo:7.0`, no `latest`) para que no varíen entre máquinas del equipo. |
-| XI | Logs | Cada servicio escribe a stdout/stderr; Docker lo captura (`json-file`, rotación 10 MB × 3) — ninguno escribe o rota archivos de log por su cuenta. |
-| XII | Admin processes | Tareas puntuales (ej. inspeccionar Mongo, correr un script de mantenimiento) van como proceso aparte contra el mismo código/config, nunca a mano dentro de un contenedor ya corriendo: `docker compose run --rm document_service python -c "..."`, o `docker compose exec mongo mongosh` para una consulta puntual. |
+| XI | Logs | Cada servicio escribe a stdout/stderr; Docker lo captura (`json-file`, rotación 10 MB × 3) — ninguno escribe o rota archivos de log por su cuenta. Traefik además emite access log en JSON (un registro por pedido: host, path, status, duración), no solo su log interno. |
+| XII | Admin processes | Tareas puntuales corren como proceso aparte, contra el MISMO código y config que la app real — no un script suelto con su propia conexión. Ejemplo real: `docker compose run --rm document_service python -m app.scripts.manage_indexes` (reutiliza `ensure_indexes()` y la config de `app.core.database`, la misma que usa el servicio al arrancar). |
 
 Para demostrar el Factor VIII en vivo durante la defensa:
 ```bash
