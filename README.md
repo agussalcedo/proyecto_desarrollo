@@ -200,6 +200,29 @@ Cada microservicio corre y testea de forma independiente desde su propio repo
 la API queda en `http://localhost:8000` directo (sin pasar por Traefik), útil
 solo para desarrollo rápido.
 
+## 12-Factor App
+
+| # | Factor | Cómo se cumple |
+| --- | --- | --- |
+| I | Codebase | Un repo por app desplegable: [`document-service`](https://github.com/Rivernic/document-service), [`orchestrator-service`](https://github.com/Rivernic/orchestrator-service). Este repo es solo infraestructura. |
+| II | Dependencies | Cada servicio declara sus dependencias en su propio `requirements.txt`/`requirements-dev.txt` (versiones pineadas), sin un lockfile raíz compartido entre apps. |
+| III | Config | Credenciales y URLs por variable de entorno (`.env`, gitignoreado); el compose falla explícito si falta algo, nunca arranca con un default inseguro. |
+| IV | Backing services | Mongo se referencia por `MONGO_URL`; cambiarlo (otro host, otra instancia) no toca código. |
+| V | Build, release, run | Dockerfile separa instalar dependencias (build) de `CMD uvicorn` (run); la config se inyecta recién al correr el contenedor, nunca queda horneada en la imagen. |
+| VI | Processes | Sin estado en disco ni en memoria compartida entre requests: el PDF se procesa en memoria (`pdf_processor.py`) y todo lo persistente vive en Mongo. |
+| VII | Port binding | Cada servicio es su propio servidor HTTP (Uvicorn/FastAPI) vía `EXPOSE`, no depende de un servidor externo inyectado en runtime. |
+| VIII | Concurrency | `document_service`/`orchestrator_service` sin `container_name` fijo: escalan con `docker compose up --scale document_service=2`, Traefik enruta por labels, no por nombre de contenedor. |
+| IX | Disposability | `CMD` en formato exec (no shell): Uvicorn recibe señales directo y cierra prolijo; arranque rápido, sin estado que migrar. |
+| X | Dev/prod parity | Mismo backing service (Mongo en Docker) en desarrollo y en el stack completo; versiones pineadas (`mongo:7.0`, no `latest`) para que no varíen entre máquinas del equipo. |
+| XI | Logs | Cada servicio escribe a stdout/stderr; Docker lo captura (`json-file`, rotación 10 MB × 3) — ninguno escribe o rota archivos de log por su cuenta. |
+| XII | Admin processes | Tareas puntuales (ej. inspeccionar Mongo, correr un script de mantenimiento) van como proceso aparte contra el mismo código/config, nunca a mano dentro de un contenedor ya corriendo: `docker compose run --rm document_service python -c "..."`, o `docker compose exec mongo mongosh` para una consulta puntual. |
+
+Para demostrar el Factor VIII en vivo durante la defensa:
+```bash
+docker compose up --build -d --scale document_service=2
+docker compose ps   # dos contenedores document_service, Traefik ya balancea entre los dos
+```
+
 ## Cómo probar los patrones a mano
 
 **Circuit Breaker y Retry.** Apagá `document_service` y consultá el estado del orquestador:
