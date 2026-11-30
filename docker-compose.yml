@@ -1,13 +1,31 @@
+# Logging como event stream (Factor XI): cada servicio escribe a stdout/stderr,
+# Docker lo captura con este driver. La rotación evita que una corrida larga
+# (demo, smoke test, o -CheckRecovery) llene el disco.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   traefik:
     image: traefik:v2.11
     container_name: traefik_gateway
+    logging: *logging
     command:
       - "--api.insecure=true"
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web.address=:80"
-      - "--log.level=DEBUG"
+      # Configurable por entorno (Factor III): DEBUG es útil mientras
+      # desarrollás, pero demasiado ruidoso/pesado para dejarlo así siempre.
+      - "--log.level=${TRAEFIK_LOG_LEVEL:-DEBUG}"
+      # Access log como event stream (Factor XI): un registro JSON por
+      # pedido (host, path, status, duración), aparte del log interno de
+      # Traefik. Sin esto no queda rastro de qué pasó con cada request
+      # (ej. a quién le pegó el rate limit).
+      - "--accesslog=true"
+      - "--accesslog.format=json"
       # Timeouts (limitan cuánto puede tardar un pedido y evitan conexiones colgadas):
       #  - readTimeout:           máximo para recibir el pedido completo (incluye el PDF subido)
       #  - writeTimeout:          máximo para tener lista la respuesta (cuenta el procesamiento)
@@ -17,9 +35,12 @@ services:
       - "--entryPoints.web.transport.respondingTimeouts.writeTimeout=60s"
       - "--serversTransport.forwardingTimeouts.dialTimeout=5s"
       - "--serversTransport.forwardingTimeouts.responseHeaderTimeout=30s"
+    # Atado a localhost: ni el puerto de entrada ni el dashboard (sin auth,
+    # api.insecure=true) deben quedar alcanzables desde la red del aula/wifi
+    # compartido el día de la defensa.
     ports:
-      - "80:80"
-      - "8080:8080"
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:8080:8080"
     volumes:
       # Forma estandar de que Traefik "vea" los contenedores de Docker,
       # sin necesitar habilitar el puerto TCP inseguro del daemon
@@ -33,11 +54,16 @@ services:
   # en MongoDB. Responde en /documents, /health, /docs y /.
   # ---------------------------------------------------------------
   document_service:
-    build: ./microservices/document_service
-    container_name: document_service
+    build: ../document-service
+    # Sin container_name: con un nombre fijo, Compose no puede levantar una
+    # segunda réplica (`docker compose up --scale document_service=2`), que
+    # es justamente lo que pide la escalabilidad horizontal del Factor VIII
+    # (concurrencia vía modelo de procesos). Traefik sigue encontrando cada
+    # réplica por sus labels, no por este nombre.
     restart: always
+    logging: *logging
     environment:
-      - MONGO_URL=mongodb://admin:password123@mongo:27017
+      - MONGO_URL=mongodb://${MONGO_ROOT_USERNAME:?copia .env.example a .env y completalo}:${MONGO_ROOT_PASSWORD:?copia .env.example a .env y completalo}@mongo:27017
       - MONGO_DB_NAME=proyecto_desarrollo
     labels:
       - "traefik.enable=true"
@@ -54,8 +80,8 @@ services:
       # si uno se cae, sus labels desaparecen de Traefik, y el otro no puede
       # depender de ellas (si no, su ruta también dejaría de funcionar y
       # respondería 404 en vez de informar el estado de la dependencia).
-      - "traefik.http.middlewares.mi_ratelimit.ratelimit.average=10"
-      - "traefik.http.middlewares.mi_ratelimit.ratelimit.burst=20"
+      - "traefik.http.middlewares.mi_ratelimit.ratelimit.average=${RATE_LIMIT_AVERAGE:-10}"
+      - "traefik.http.middlewares.mi_ratelimit.ratelimit.burst=${RATE_LIMIT_BURST:-20}"
       - "traefik.http.routers.document_api.middlewares=mi_ratelimit"
     # Liveness: la imagen python-slim no trae curl, así que se usa Python.
     # Falla (exit 1) si /health/live no responde 2xx.
@@ -76,9 +102,10 @@ services:
   # Responde en /orchestrator (docs en /orchestrator/docs).
   # ---------------------------------------------------------------
   orchestrator_service:
-    build: ./microservices/orchestrator_service
-    container_name: orchestrator_service
+    build: ../orchestrator-service
+    # Mismo motivo que document_service: sin nombre fijo para poder escalar.
     restart: always
+    logging: *logging
     environment:
       - DOCUMENT_SERVICE_URL=http://document_service:8000
       # Timeouts hacia document_service (segundos)
@@ -98,8 +125,8 @@ services:
       - "traefik.http.services.orchestrator_api.loadbalancer.server.port=8000"
       - "traefik.docker.network=red_app"
       # Mismo límite que document_service, pero definido acá (ver el comentario de arriba).
-      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.average=10"
-      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.burst=20"
+      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.average=${RATE_LIMIT_AVERAGE:-10}"
+      - "traefik.http.middlewares.orchestrator_ratelimit.ratelimit.burst=${RATE_LIMIT_BURST:-20}"
       - "traefik.http.routers.orchestrator_api.middlewares=orchestrator_ratelimit"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/orchestrator/health/live', timeout=3)"]
@@ -114,14 +141,23 @@ services:
       - red_app
 
   mongo:
-    image: mongo:latest
+    # Versión fijada explícita: `latest` es exactamente lo que el Factor II
+    # (dependencias explícitas) y el Factor X (paridad dev/prod) piden evitar
+    # — con `latest`, dos máquinas del equipo que levanten el stack en
+    # momentos distintos pueden terminar con versiones de Mongo diferentes
+    # sin que nadie lo note.
+    image: mongo:7.0
     container_name: proyecto_desarrollo_db
     restart: always
+    logging: *logging
+    # Atado a localhost: el puerto de datos no tiene por qué ser alcanzable
+    # desde la red del aula. Para inspeccionar con Compass seguís pudiendo
+    # conectar desde la misma máquina a 127.0.0.1:27017.
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     environment:
-      - MONGO_INITDB_ROOT_USERNAME=admin
-      - MONGO_INITDB_ROOT_PASSWORD=password123
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USERNAME:?copia .env.example a .env y completalo}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD:?copia .env.example a .env y completalo}
     volumes:
       - mongo_data:/data/db
     # "ping" no requiere autenticación, por eso no hacen falta credenciales acá.
@@ -142,9 +178,10 @@ services:
   consul:
     image: hashicorp/consul:2.1.0
     container_name: consul
+    logging: *logging
     command: ["agent", "-dev", "-client=0.0.0.0"]
     ports:
-      - "8500:8500"
+      - "127.0.0.1:8500:8500"
     volumes:
       - ./consul/services.json:/consul/config/services.json:ro
     networks:
