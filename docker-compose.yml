@@ -1,7 +1,17 @@
+# Logging como event stream (Factor XI): cada servicio escribe a stdout/stderr,
+# Docker lo captura con este driver. La rotación evita que una corrida larga
+# (demo, smoke test, o -CheckRecovery) llene el disco.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   traefik:
     image: traefik:v2.11
     container_name: traefik_gateway
+    logging: *logging
     command:
       - "--api.insecure=true"
       - "--providers.docker=true"
@@ -34,8 +44,13 @@ services:
   # ---------------------------------------------------------------
   document_service:
     build: ../document-service
-    container_name: document_service
+    # Sin container_name: con un nombre fijo, Compose no puede levantar una
+    # segunda réplica (`docker compose up --scale document_service=2`), que
+    # es justamente lo que pide la escalabilidad horizontal del Factor VIII
+    # (concurrencia vía modelo de procesos). Traefik sigue encontrando cada
+    # réplica por sus labels, no por este nombre.
     restart: always
+    logging: *logging
     environment:
       - MONGO_URL=mongodb://${MONGO_ROOT_USERNAME:?copia .env.example a .env y completalo}:${MONGO_ROOT_PASSWORD:?copia .env.example a .env y completalo}@mongo:27017
       - MONGO_DB_NAME=proyecto_desarrollo
@@ -77,8 +92,9 @@ services:
   # ---------------------------------------------------------------
   orchestrator_service:
     build: ../orchestrator-service
-    container_name: orchestrator_service
+    # Mismo motivo que document_service: sin nombre fijo para poder escalar.
     restart: always
+    logging: *logging
     environment:
       - DOCUMENT_SERVICE_URL=http://document_service:8000
       # Timeouts hacia document_service (segundos)
@@ -114,9 +130,15 @@ services:
       - red_app
 
   mongo:
-    image: mongo:latest
+    # Versión fijada explícita: `latest` es exactamente lo que el Factor II
+    # (dependencias explícitas) y el Factor X (paridad dev/prod) piden evitar
+    # — con `latest`, dos máquinas del equipo que levanten el stack en
+    # momentos distintos pueden terminar con versiones de Mongo diferentes
+    # sin que nadie lo note.
+    image: mongo:7.0
     container_name: proyecto_desarrollo_db
     restart: always
+    logging: *logging
     ports:
       - "27017:27017"
     environment:
@@ -142,6 +164,7 @@ services:
   consul:
     image: hashicorp/consul:2.1.0
     container_name: consul
+    logging: *logging
     command: ["agent", "-dev", "-client=0.0.0.0"]
     ports:
       - "8500:8500"
